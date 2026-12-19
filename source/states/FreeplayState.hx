@@ -36,6 +36,7 @@ class FreeplayState extends MusicBeatState
 	var lerpRating:Float = 0;
 	var intendedScore:Int = 0;
 	var intendedRating:Float = 0;
+	var intendedMisses:Int = -1;
 
 	private var curPlaying:Bool = false;
 
@@ -59,7 +60,6 @@ class FreeplayState extends MusicBeatState
 	var diffArrowR:FlxSprite;
 	var diffHint:FlxText;
 
-	var thumbBorder:FlxSprite;
 	var thumbBG:FlxSprite;
 	var thumb:FlxSprite;
 	var thumbPlaceholder:FlxSprite;
@@ -172,8 +172,6 @@ class FreeplayState extends MusicBeatState
 		thumbBoxSize = Math.round(H * 0.34);
 		thumbBoxX = Math.round(W * 0.462 - thumbBoxSize / 2);
 		thumbBoxY = Math.round(H * 0.495 - thumbBoxSize / 2);
-		thumbBorder = new FlxSprite(thumbBoxX - 8, thumbBoxY - 8).makeGraphic(Std.int(thumbBoxSize) + 16, Std.int(thumbBoxSize) + 16, 0xFF404040);
-		add(thumbBorder);
 		thumbBG = new FlxSprite(thumbBoxX, thumbBoxY).makeGraphic(Std.int(thumbBoxSize), Std.int(thumbBoxSize), FlxColor.BLACK);
 		add(thumbBG);
 		thumbPlaceholder = makeCameraIcon();
@@ -338,7 +336,7 @@ class FreeplayState extends MusicBeatState
 
 		if (!player.playingMusic)
 		{
-			scoreText.text = Language.getPhrase('personal_best', 'PERSONAL BEST: {1} ({2}%)', [lerpScore, ratingSplit.join('.')]);
+			scoreText.text = Language.getPhrase('personal_best', 'PERSONAL BEST: {1} ({2}%)', [lerpScore, ratingSplit.join('.')]) + '\nLEAST MISSES: ' + (intendedMisses < 0 ? 'N/A' : Std.string(intendedMisses));
 			positionHighscore();
 			
 			if(songs.length > 1)
@@ -606,6 +604,7 @@ class FreeplayState extends MusicBeatState
 		#if !switch
 		intendedScore = Highscore.getScore(songs[curSelected].songName, curDifficulty);
 		intendedRating = Highscore.getRating(songs[curSelected].songName, curDifficulty);
+		intendedMisses = Highscore.getMisses(songs[curSelected].songName, curDifficulty);
 		#end
 
 		lastDifficultyName = Difficulty.getString(curDifficulty, false);
@@ -646,6 +645,7 @@ class FreeplayState extends MusicBeatState
 		updateThumbnail();
 		PlayState.storyWeek = songs[curSelected].week;
 		Difficulty.loadFromWeek();
+		filterDifficultiesForSong(songs[curSelected]);
 		
 		var savedDiff:String = songs[curSelected].lastDifficulty;
 		var lastDiff:Int = Difficulty.list.indexOf(lastDifficultyName);
@@ -654,12 +654,32 @@ class FreeplayState extends MusicBeatState
 		else if(lastDiff > -1)
 			curDifficulty = lastDiff;
 		else if(Difficulty.list.contains(Difficulty.getDefault()))
-			curDifficulty = Math.round(Math.max(0, Difficulty.defaultList.indexOf(Difficulty.getDefault())));
+			curDifficulty = Math.round(Math.max(0, Difficulty.list.indexOf(Difficulty.getDefault())));
 		else
 			curDifficulty = 0;
 
 		changeDiff();
 		_updateSongLastDifficulty();
+	}
+
+	// Only keep the difficulties of the week for which this song really has a chart file
+	function chartExists(song:SongMetadata, diffIndex:Int):Bool
+	{
+		var folder:String = Paths.formatToSongPath(song.songName);
+		var file:String = Highscore.formatSong(song.songName, diffIndex);
+		var path:String = Paths.json('$folder/$file');
+		#if MODS_ALLOWED
+		if (FileSystem.exists(path)) return true;
+		#end
+		return Assets.exists(path);
+	}
+
+	function filterDifficultiesForSong(song:SongMetadata)
+	{
+		var kept:Array<String> = [];
+		for (i in 0...Difficulty.list.length)
+			if (chartExists(song, i)) kept.push(Difficulty.list[i]);
+		if (kept.length > 0) Difficulty.list = kept;
 	}
 
 	inline private function _updateSongLastDifficulty()
@@ -744,7 +764,7 @@ class FreeplayState extends MusicBeatState
 			_lastVisibles.push(idx);
 		}
 
-		thumbBorder.visible = thumbBG.visible = showUI;
+		thumbBG.visible = showUI;
 		if (!showUI) { thumb.visible = false; thumbPlaceholder.visible = false; }
 	}
 
