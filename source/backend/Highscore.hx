@@ -5,12 +5,16 @@ class Highscore
 	public static var weekScores:Map<String, Int> = new Map();
 	public static var songScores:Map<String, Int> = new Map<String, Int>();
 	public static var songRating:Map<String, Float> = new Map<String, Float>();
+	public static var songMisses:Map<String, Int> = new Map<String, Int>();
 
 	public static function resetSong(song:String, diff:Int = 0):Void
 	{
 		var daSong:String = formatSong(song, diff);
 		setScore(daSong, 0);
 		setRating(daSong, 0);
+		songMisses.remove(daSong);
+		FlxG.save.data.songMisses = songMisses;
+		FlxG.save.flush();
 	}
 
 	public static function resetWeek(week:String, diff:Int = 0):Void
@@ -37,6 +41,30 @@ class Highscore
 			setScore(daSong, score);
 			if(rating >= 0) setRating(daSong, rating);
 		}
+	}
+
+	/**
+	 * Saves the LOWEST amount of misses someone had in a song (per difficulty).
+	 */
+	public static function saveMisses(song:String, misses:Int, ?diff:Int = 0):Void
+	{
+		if(song == null || misses < 0) return;
+		var daSong:String = formatSong(song, diff);
+		if (!songMisses.exists(daSong) || songMisses.get(daSong) > misses)
+		{
+			songMisses.set(daSong, misses);
+			FlxG.save.data.songMisses = songMisses;
+			FlxG.save.flush();
+		}
+	}
+
+	/**
+	 * Returns the lowest amount of misses or -1 if nothing was registered yet.
+	 */
+	public static function getMisses(song:String, diff:Int):Int
+	{
+		var daSong:String = formatSong(song, diff);
+		return songMisses.exists(daSong) ? songMisses.get(daSong) : -1;
 	}
 
 	public static function saveWeekScore(week:String, score:Int = 0, ?diff:Int = 0):Void
@@ -119,5 +147,8 @@ class Highscore
 
 		if (FlxG.save.data.songRating != null)
 			songRating = FlxG.save.data.songRating;
+
+		if (FlxG.save.data.songMisses != null)
+			songMisses = FlxG.save.data.songMisses;
 	}
 }
