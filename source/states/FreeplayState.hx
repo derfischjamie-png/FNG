@@ -12,6 +12,8 @@ import substates.ResetScoreSubState;
 
 import flixel.math.FlxMath;
 import flixel.util.FlxDestroyUtil;
+import flixel.util.FlxSpriteUtil;
+import flixel.graphics.FlxGraphic;
 
 import openfl.utils.Assets;
 
@@ -35,10 +37,36 @@ class FreeplayState extends MusicBeatState
 	var intendedScore:Int = 0;
 	var intendedRating:Float = 0;
 
-	private var grpSongs:FlxTypedGroup<Alphabet>;
 	private var curPlaying:Bool = false;
 
-	private var iconArray:Array<HealthIcon> = [];
+	// ---- new layout (visual only) ----
+	var songTexts:Array<FlxText> = [];
+	var weekTexts:Map<Int, FlxText> = [];
+	var weekPosLerp:Map<Int, Float> = [];
+	var weekOrder:Array<Int> = [];              // indices into WeekData.weeksList, in display order
+	var weekSongs:Map<Int, Array<Int>> = [];    // week index -> indices into songs
+	var weekLastSong:Map<Int, Int> = [];
+	var lerpCenterWeek:Float = 0;
+	var lerpSongPos:Float = 0;
+	var listFade:Float = 1;
+	var reorderMode:Bool = false;
+	var reorderText:FlxText;
+	var reorderHint:FlxText;
+
+	var weekArrowL:FlxSprite;
+	var weekArrowR:FlxSprite;
+	var diffArrowL:FlxSprite;
+	var diffArrowR:FlxSprite;
+	var diffHint:FlxText;
+
+	var thumbBorder:FlxSprite;
+	var thumbBG:FlxSprite;
+	var thumb:FlxSprite;
+	var thumbPlaceholder:FlxSprite;
+	var thumbCache:Map<String, FlxGraphic> = [];
+	var thumbBoxX:Float;
+	var thumbBoxY:Float;
+	var thumbBoxSize:Float;
 
 	var bg:FlxSprite;
 	var intendedColor:Int;
@@ -103,55 +131,106 @@ class FreeplayState extends MusicBeatState
 		}
 		Mods.loadTopMod();
 
+		buildWeekData();
+
+		var W:Float = FlxG.width;
+		var H:Float = FlxG.height;
+
+		// Background: the normal freeplay background, only visible in the slanted area on the left
+		var slantTopX:Float = W * 0.406;
+		var slantBottomX:Float = W * 0.216;
 		bg = new FlxSprite().loadGraphic(Paths.image('menuDesat'));
 		bg.antialiasing = ClientPrefs.data.antialiasing;
 		add(bg);
-		bg.screenCenter();
+		bg.x = ((slantTopX + slantBottomX) / 4) - bg.width / 2; // image center = center of the red area
+		bg.y = (H - bg.height) / 2;
 
-		grpSongs = new FlxTypedGroup<Alphabet>();
-		add(grpSongs);
+		var blackSide:FlxSprite = new FlxSprite().makeGraphic(FlxG.width, FlxG.height, FlxColor.TRANSPARENT, true);
+		FlxSpriteUtil.drawPolygon(blackSide, [FlxPoint.get(slantTopX, 0), FlxPoint.get(W, 0), FlxPoint.get(W, H), FlxPoint.get(slantBottomX, H)], FlxColor.BLACK);
+		blackSide.antialiasing = ClientPrefs.data.antialiasing;
+		add(blackSide);
 
+		// Week row (top)
+		var font:String = Paths.font("vcr.ttf");
+		for (w in weekOrder)
+		{
+			var wt:FlxText = new FlxText(0, 0, 0, weekDisplayName(w), 64);
+			wt.setFormat(font, 64, FlxColor.WHITE, CENTER);
+			wt.antialiasing = ClientPrefs.data.antialiasing;
+			weekTexts.set(w, wt);
+			weekPosLerp.set(w, weekOrder.indexOf(w));
+			add(wt);
+		}
+		weekArrowL = makeTriangle(false);
+		weekArrowR = makeTriangle(true);
+		weekArrowL.setPosition(W * 0.41 - weekArrowL.width / 2, H * 0.125 - weekArrowL.height / 2);
+		weekArrowR.setPosition(W * 0.955 - weekArrowR.width / 2, H * 0.125 - weekArrowR.height / 2);
+		add(weekArrowL);
+		add(weekArrowR);
+
+		// Thumbnail box
+		thumbBoxSize = Math.round(H * 0.34);
+		thumbBoxX = Math.round(W * 0.462 - thumbBoxSize / 2);
+		thumbBoxY = Math.round(H * 0.495 - thumbBoxSize / 2);
+		thumbBorder = new FlxSprite(thumbBoxX - 8, thumbBoxY - 8).makeGraphic(Std.int(thumbBoxSize) + 16, Std.int(thumbBoxSize) + 16, 0xFF404040);
+		add(thumbBorder);
+		thumbBG = new FlxSprite(thumbBoxX, thumbBoxY).makeGraphic(Std.int(thumbBoxSize), Std.int(thumbBoxSize), FlxColor.BLACK);
+		add(thumbBG);
+		thumbPlaceholder = makeCameraIcon();
+		thumbPlaceholder.setPosition(thumbBoxX + (thumbBoxSize - thumbPlaceholder.width) / 2, thumbBoxY + (thumbBoxSize - thumbPlaceholder.height) / 2);
+		add(thumbPlaceholder);
+		thumb = new FlxSprite(thumbBoxX, thumbBoxY);
+		thumb.antialiasing = ClientPrefs.data.antialiasing;
+		thumb.visible = false;
+		add(thumb);
+
+		// Song list (right side)
 		for (i in 0...songs.length)
 		{
-			var songText:Alphabet = new Alphabet(90, 320, songs[i].songName, true);
-			songText.targetY = i;
-			grpSongs.add(songText);
-
-			songText.scaleX = Math.min(1, 980 / songText.width);
-			songText.snapToPosition();
-
-			Mods.currentModDirectory = songs[i].folder;
-			var icon:HealthIcon = new HealthIcon(songs[i].songCharacter);
-			icon.sprTracker = songText;
-
-			
-			// too laggy with a lot of songs, so i had to recode the logic for it
-			songText.visible = songText.active = songText.isMenuItem = false;
-			icon.visible = icon.active = false;
-
-			// using a FlxGroup is too much fuss!
-			iconArray.push(icon);
-			add(icon);
-
-			// songText.x += 40;
-			// DONT PUT X IN THE FIRST PARAMETER OF new ALPHABET() !!
-			// songText.screenCenter(X);
+			var st:FlxText = new FlxText(0, 0, 0, songs[i].songName, 72);
+			st.setFormat(font, 72, FlxColor.WHITE, CENTER);
+			st.antialiasing = ClientPrefs.data.antialiasing;
+			st.visible = st.active = false;
+			songTexts.push(st);
+			add(st);
 		}
 		WeekData.setDirectoryFromWeek();
 
-		scoreText = new FlxText(FlxG.width * 0.7, 5, 0, "", 32);
-		scoreText.setFormat(Paths.font("vcr.ttf"), 32, FlxColor.WHITE, RIGHT);
+		// Personal best (small, under the thumbnail). scoreBG is kept (invisible) because the MusicPlayer toggles it.
+		scoreText = new FlxText(0, thumbBoxY + thumbBoxSize + 22, 0, "", 20);
+		scoreText.setFormat(font, 20, 0xFFB0B0B0, CENTER);
 
-		scoreBG = new FlxSprite(scoreText.x - 6, 0).makeGraphic(1, 66, 0xFF000000);
-		scoreBG.alpha = 0.6;
+		scoreBG = new FlxSprite(0, 0).makeGraphic(1, 1, 0xFF000000);
+		scoreBG.alpha = 0;
 		add(scoreBG);
 
-		diffText = new FlxText(scoreText.x, scoreText.y + 36, 0, "", 24);
-		diffText.font = scoreText.font;
+		// Difficulty row (bottom)
+		diffHint = new FlxText(0, H * 0.78, 0, "(Shift + Arrow keys)", 20);
+		diffHint.setFormat(font, 20, FlxColor.WHITE, CENTER);
+		add(diffHint);
+
+		diffText = new FlxText(0, H * 0.84, 0, "", 56);
+		diffText.setFormat(font, 56, FlxColor.YELLOW, CENTER);
+		diffText.antialiasing = ClientPrefs.data.antialiasing;
 		add(diffText);
+
+		diffArrowL = makeTriangle(false);
+		diffArrowR = makeTriangle(true);
+		add(diffArrowL);
+		add(diffArrowR);
 
 		add(scoreText);
 
+		// Week arrangement mode (key 8)
+		reorderHint = new FlxText(18, 14, 0, "[8] Arrange weeks", 18);
+		reorderHint.setFormat(font, 18, 0xFFFFFFFF, LEFT, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
+		reorderHint.alpha = 0.7;
+		add(reorderHint);
+
+		reorderText = new FlxText(18, 14, Std.int(W * 0.38), "ARRANGE WEEKS\nLEFT / RIGHT: move the selected week\nENTER or 8: save and exit", 22);
+		reorderText.setFormat(font, 22, FlxColor.WHITE, LEFT, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
+		reorderText.visible = false;
+		add(reorderText);
 
 		missingTextBG = new FlxSprite().makeGraphic(FlxG.width, FlxG.height, FlxColor.BLACK);
 		missingTextBG.alpha = 0.6;
@@ -187,6 +266,8 @@ class FreeplayState extends MusicBeatState
 		add(player);
 		
 		changeSelection();
+		lerpSongPos = weekSongs.get(songs[curSelected].week).indexOf(curSelected);
+		lerpCenterWeek = weekOrder.indexOf(songs[curSelected].week);
 		updateTexts();
 		super.create();
 	}
@@ -238,8 +319,22 @@ class FreeplayState extends MusicBeatState
 		while(ratingSplit[1].length < 2) //Less than 2 decimals in it, add decimals then
 			ratingSplit[1] += '0';
 
-		var shiftMult:Int = 1;
-		if(FlxG.keys.pressed.SHIFT) shiftMult = 3;
+		var shiftHeld:Bool = FlxG.keys.pressed.SHIFT;
+
+		if (FlxG.keys.justPressed.EIGHT && !player.playingMusic)
+		{
+			toggleReorderMode();
+		}
+
+		if (reorderMode)
+		{
+			if (controls.UI_LEFT_P) moveWeek(-1);
+			if (controls.UI_RIGHT_P) moveWeek(1);
+			if (controls.ACCEPT || controls.BACK) toggleReorderMode();
+			updateTexts(elapsed);
+			super.update(elapsed);
+			return;
+		}
 
 		if (!player.playingMusic)
 		{
@@ -248,55 +343,70 @@ class FreeplayState extends MusicBeatState
 			
 			if(songs.length > 1)
 			{
+				var list:Array<Int> = weekSongs.get(songs[curSelected].week);
 				if(FlxG.keys.justPressed.HOME)
 				{
-					curSelected = 0;
+					curSelected = list[0];
 					changeSelection();
-					holdTime = 0;	
+					holdTime = 0;
 				}
 				else if(FlxG.keys.justPressed.END)
 				{
-					curSelected = songs.length - 1;
+					curSelected = list[list.length - 1];
 					changeSelection();
-					holdTime = 0;	
-				}
-				if (controls.UI_UP_P)
-				{
-					changeSelection(-shiftMult);
-					holdTime = 0;
-				}
-				if (controls.UI_DOWN_P)
-				{
-					changeSelection(shiftMult);
 					holdTime = 0;
 				}
 
-				if(controls.UI_DOWN || controls.UI_UP)
+				if (!shiftHeld)
 				{
-					var checkLastHold:Int = Math.floor((holdTime - 0.5) * 10);
-					holdTime += elapsed;
-					var checkNewHold:Int = Math.floor((holdTime - 0.5) * 10);
+					if (controls.UI_UP_P)
+					{
+						changeSong(-1);
+						holdTime = 0;
+					}
+					if (controls.UI_DOWN_P)
+					{
+						changeSong(1);
+						holdTime = 0;
+					}
 
-					if(holdTime > 0.5 && checkNewHold - checkLastHold > 0)
-						changeSelection((checkNewHold - checkLastHold) * (controls.UI_UP ? -shiftMult : shiftMult));
-				}
+					if(controls.UI_DOWN || controls.UI_UP)
+					{
+						var checkLastHold:Int = Math.floor((holdTime - 0.5) * 10);
+						holdTime += elapsed;
+						var checkNewHold:Int = Math.floor((holdTime - 0.5) * 10);
 
-				if(FlxG.mouse.wheel != 0)
-				{
-					FlxG.sound.play(Paths.sound('scrollMenu'), 0.2);
-					changeSelection(-shiftMult * FlxG.mouse.wheel, false);
+						if(holdTime > 0.5 && checkNewHold - checkLastHold > 0)
+							changeSong((checkNewHold - checkLastHold) * (controls.UI_UP ? -1 : 1));
+					}
+
+					if(FlxG.mouse.wheel != 0)
+					{
+						changeSong(-FlxG.mouse.wheel, false);
+						FlxG.sound.play(Paths.sound('scrollMenu'), 0.2);
+					}
 				}
 			}
 
-			if (controls.UI_LEFT_P)
+			if (shiftHeld)
 			{
-				changeDiff(-1);
-				_updateSongLastDifficulty();
+				// Shift + Arrow keys: change difficulty
+				if (controls.UI_LEFT_P || controls.UI_UP_P)
+				{
+					changeDiff(-1);
+					_updateSongLastDifficulty();
+				}
+				else if (controls.UI_RIGHT_P || controls.UI_DOWN_P)
+				{
+					changeDiff(1);
+					_updateSongLastDifficulty();
+				}
 			}
-			else if (controls.UI_RIGHT_P)
+			else
 			{
-				changeDiff(1);
-				_updateSongLastDifficulty();
+				// Arrow keys: change week
+				if (controls.UI_LEFT_P) changeWeek(-1);
+				else if (controls.UI_RIGHT_P) changeWeek(1);
 			}
 		}
 
@@ -500,10 +610,13 @@ class FreeplayState extends MusicBeatState
 
 		lastDifficultyName = Difficulty.getString(curDifficulty, false);
 		var displayDiff:String = Difficulty.getString(curDifficulty);
-		if (Difficulty.list.length > 1)
-			diffText.text = '< ' + displayDiff.toUpperCase() + ' >';
-		else
-			diffText.text = displayDiff.toUpperCase();
+		diffText.text = displayDiff;
+		var diffKey:String = Difficulty.getString(curDifficulty, false).toLowerCase();
+		var diffColor:FlxColor = FlxColor.WHITE;
+		if (diffKey == 'easy') diffColor = 0xFF00FF00;
+		else if (diffKey == 'normal') diffColor = FlxColor.YELLOW;
+		else if (diffKey == 'hard') diffColor = 0xFFFF0000;
+		if (diffText.color != diffColor) diffText.color = diffColor;
 
 		positionHighscore();
 		missingText.visible = false;
@@ -527,19 +640,10 @@ class FreeplayState extends MusicBeatState
 			FlxTween.color(bg, 1, bg.color, intendedColor);
 		}
 
-		for (num => item in grpSongs.members)
-		{
-			var icon:HealthIcon = iconArray[num];
-			item.alpha = 0.6;
-			icon.alpha = 0.6;
-			if (item.targetY == curSelected)
-			{
-				item.alpha = 1;
-				icon.alpha = 1;
-			}
-		}
+		weekLastSong.set(songs[curSelected].week, curSelected);
 		
 		Mods.currentModDirectory = songs[curSelected].folder;
+		updateThumbnail();
 		PlayState.storyWeek = songs[curSelected].week;
 		Difficulty.loadFromWeek();
 		
@@ -563,38 +667,241 @@ class FreeplayState extends MusicBeatState
 
 	private function positionHighscore()
 	{
-		scoreText.x = FlxG.width - scoreText.width - 6;
-		scoreBG.scale.x = FlxG.width - scoreText.x + 6;
-		scoreBG.x = FlxG.width - (scoreBG.scale.x / 2);
-		diffText.x = Std.int(scoreBG.x + (scoreBG.width / 2));
-		diffText.x -= diffText.width / 2;
+		scoreText.x = thumbBoxX + (thumbBoxSize - scoreText.width) / 2;
+
+		var centerX:Float = FlxG.width * 0.443;
+		diffText.x = centerX - diffText.width / 2;
+		diffText.y = FlxG.height * 0.904 - diffText.height / 2;
+		diffHint.x = centerX - diffHint.width / 2;
+		diffHint.y = diffText.y - diffHint.height - 14;
+
+		var cy:Float = diffText.y + diffText.height / 2;
+		diffArrowL.setPosition(diffText.x - 34 - diffArrowL.width, cy - diffArrowL.height / 2);
+		diffArrowR.setPosition(diffText.x + diffText.width + 34, cy - diffArrowR.height / 2);
+
+		var showDiff:Bool = diffText.visible && Difficulty.list.length > 1;
+		diffArrowL.visible = diffArrowR.visible = diffHint.visible = showDiff;
 	}
 
-	var _drawDistance:Int = 4;
 	var _lastVisibles:Array<Int> = [];
 	public function updateTexts(elapsed:Float = 0.0)
 	{
-		lerpSelected = FlxMath.lerp(curSelected, lerpSelected, Math.exp(-elapsed * 9.6));
-		for (i in _lastVisibles)
+		var curWeek:Int = songs[curSelected].week;
+		var list:Array<Int> = weekSongs.get(curWeek);
+		lerpSelected = curSelected;
+		lerpCenterWeek = FlxMath.lerp(weekOrder.indexOf(curWeek), lerpCenterWeek, Math.exp(-elapsed * 10));
+		lerpSongPos = FlxMath.lerp(list.indexOf(curSelected), lerpSongPos, Math.exp(-elapsed * 10));
+		listFade = FlxMath.lerp(1, listFade, Math.exp(-elapsed * 9));
+		if (1 - listFade < 0.01) listFade = 1;
+
+		var W:Float = FlxG.width;
+		var H:Float = FlxG.height;
+		var showUI:Bool = !player.playingMusic;
+
+		// ---- weeks (top row) ----
+		for (i in 0...weekOrder.length)
 		{
-			grpSongs.members[i].visible = grpSongs.members[i].active = false;
-			iconArray[i].visible = iconArray[i].active = false;
+			var w:Int = weekOrder[i];
+			var wt:FlxText = weekTexts.get(w);
+			weekPosLerp.set(w, FlxMath.lerp(i, weekPosLerp.get(w), Math.exp(-elapsed * 10)));
+			var d:Float = weekPosLerp.get(w) - lerpCenterWeek;
+			var ad:Float = Math.abs(d);
+			wt.visible = showUI && ad < 2.2;
+			if (!wt.visible) continue;
+
+			var s:Float = 1 - 0.5 * Math.min(ad, 1);
+			var maxW:Float = 330 - 130 * Math.min(ad, 1);
+			if (wt.width * s > maxW) s = maxW / wt.width;
+			wt.scale.set(s, s);
+			wt.x = (W * 0.686 + d * W * 0.185) - wt.width / 2;
+			wt.y = (H * 0.125) - wt.height / 2;
+			wt.alpha = (ad < 1.2 ? 1 : Math.max(0, 1 - (ad - 1.2))) * (1 - 0.45 * Math.min(ad, 1));
+			var wc:FlxColor = (reorderMode && w == curWeek) ? FlxColor.YELLOW : FlxColor.WHITE;
+			if (wt.color != wc) wt.color = wc;
 		}
+		weekArrowL.visible = weekArrowR.visible = showUI && weekOrder.length > 1;
+
+		// ---- songs (right side list) ----
+		for (i in _lastVisibles)
+			songTexts[i].visible = songTexts[i].active = false;
 		_lastVisibles = [];
 
-		var min:Int = Math.round(Math.max(0, Math.min(songs.length, lerpSelected - _drawDistance)));
-		var max:Int = Math.round(Math.max(0, Math.min(songs.length, lerpSelected + _drawDistance)));
-		for (i in min...max)
+		for (k in 0...list.length)
 		{
-			var item:Alphabet = grpSongs.members[i];
-			item.visible = item.active = true;
-			item.x = ((item.targetY - lerpSelected) * item.distancePerItem.x) + item.startPosition.x;
-			item.y = ((item.targetY - lerpSelected) * 1.3 * item.distancePerItem.y) + item.startPosition.y;
+			var idx:Int = list[k];
+			var d:Float = k - lerpSongPos;
+			var ad:Float = Math.abs(d);
+			if (ad > 3) continue;
 
-			var icon:HealthIcon = iconArray[i];
-			icon.visible = icon.active = true;
-			_lastVisibles.push(i);
+			var st:FlxText = songTexts[idx];
+			st.visible = st.active = true;
+			var s:Float = ad < 1 ? 1 - 0.5 * ad : 0.5 - 0.14 * Math.min(1, ad - 1);
+			if (st.width > 430) s *= 430 / st.width;
+			st.scale.set(s, s);
+			st.x = (W * 0.74 + 80 * Math.pow(Math.min(ad, 3), 0.7) + (1 - listFade) * 70) - st.width / 2;
+			st.y = (H * 0.5 + d * 92) - st.height / 2;
+			st.alpha = Math.max(0, Math.min(1, 3 - ad)) * (1 - 0.45 * Math.min(1, ad * 1.6)) * listFade;
+			_lastVisibles.push(idx);
 		}
+
+		thumbBorder.visible = thumbBG.visible = showUI;
+		if (!showUI) { thumb.visible = false; thumbPlaceholder.visible = false; }
+	}
+
+	// ---------------------------------------------------------------------
+	// Layout helpers (visual only)
+	// ---------------------------------------------------------------------
+	function buildWeekData()
+	{
+		weekSongs = new Map();
+		var defaultOrder:Array<Int> = [];
+		for (i in 0...songs.length)
+		{
+			var w:Int = songs[i].week;
+			if (!weekSongs.exists(w))
+			{
+				weekSongs.set(w, []);
+				defaultOrder.push(w);
+			}
+			weekSongs.get(w).push(i);
+		}
+
+		weekOrder = [];
+		var saved:Array<String> = FlxG.save.data.freeplayWeekOrder;
+		if (saved != null)
+		{
+			for (name in saved)
+			{
+				var idx:Int = WeekData.weeksList.indexOf(name);
+				if (idx >= 0 && weekSongs.exists(idx) && !weekOrder.contains(idx))
+					weekOrder.push(idx);
+			}
+		}
+		for (w in defaultOrder)
+			if (!weekOrder.contains(w)) weekOrder.push(w);
+	}
+
+	function weekDisplayName(w:Int):String
+		return WeekData.weeksList[w].replace('-', ' ');
+
+	function makeTriangle(right:Bool):FlxSprite
+	{
+		var w:Int = 40;
+		var h:Int = 58;
+		var pad:Int = 8;
+		var spr:FlxSprite = new FlxSprite().makeGraphic(w + pad * 2, h + pad * 2, FlxColor.TRANSPARENT, true);
+		var pts:Array<FlxPoint> = right
+			? [FlxPoint.get(pad, pad), FlxPoint.get(pad + w, pad + h / 2), FlxPoint.get(pad, pad + h)]
+			: [FlxPoint.get(pad + w, pad), FlxPoint.get(pad, pad + h / 2), FlxPoint.get(pad + w, pad + h)];
+		FlxSpriteUtil.drawPolygon(spr, pts, FlxColor.TRANSPARENT, {thickness: 6, color: FlxColor.WHITE});
+		spr.antialiasing = ClientPrefs.data.antialiasing;
+		return spr;
+	}
+
+	function makeCameraIcon():FlxSprite
+	{
+		var spr:FlxSprite = new FlxSprite().makeGraphic(130, 104, FlxColor.TRANSPARENT, true);
+		FlxSpriteUtil.drawRoundRect(spr, 4, 22, 122, 78, 22, 22, FlxColor.TRANSPARENT, {thickness: 8, color: 0xFF444444});
+		FlxSpriteUtil.drawRoundRect(spr, 38, 6, 40, 24, 10, 10, FlxColor.TRANSPARENT, {thickness: 8, color: 0xFF444444});
+		FlxSpriteUtil.drawCircle(spr, 65, 62, 24, FlxColor.TRANSPARENT, {thickness: 8, color: 0xFF444444});
+		FlxSpriteUtil.drawCircle(spr, 104, 40, 4, 0xFF444444);
+		spr.antialiasing = ClientPrefs.data.antialiasing;
+		return spr;
+	}
+
+	function bumpArrow(spr:FlxSprite)
+	{
+		FlxTween.cancelTweensOf(spr.scale);
+		spr.scale.set(1.25, 1.25);
+		FlxTween.tween(spr.scale, {x: 1, y: 1}, 0.2, {ease: FlxEase.quadOut});
+	}
+
+	function changeSong(delta:Int, playSound:Bool = true)
+	{
+		if (player.playingMusic) return;
+		var list:Array<Int> = weekSongs.get(songs[curSelected].week);
+		var k:Int = list.indexOf(curSelected);
+		curSelected = list[FlxMath.wrap(k + delta, 0, list.length - 1)];
+		changeSelection(0, playSound);
+	}
+
+	function changeWeek(dir:Int)
+	{
+		if (weekOrder.length < 2 || player.playingMusic) return;
+		var pos:Int = weekOrder.indexOf(songs[curSelected].week);
+		var w:Int = weekOrder[FlxMath.wrap(pos + dir, 0, weekOrder.length - 1)];
+		var list:Array<Int> = weekSongs.get(w);
+		curSelected = weekLastSong.exists(w) ? weekLastSong.get(w) : list[0];
+		changeSelection(0);
+		lerpSongPos = list.indexOf(curSelected);
+		listFade = 0;
+		bumpArrow(dir < 0 ? weekArrowL : weekArrowR);
+	}
+
+	function toggleReorderMode()
+	{
+		reorderMode = !reorderMode;
+		reorderText.visible = reorderMode;
+		reorderHint.visible = !reorderMode;
+		if (reorderMode)
+		{
+			FlxG.sound.play(Paths.sound('scrollMenu'), 0.4);
+		}
+		else
+		{
+			FlxG.save.data.freeplayWeekOrder = [for (w in weekOrder) WeekData.weeksList[w]];
+			FlxG.save.flush();
+			FlxG.sound.play(Paths.sound('confirmMenu'), 0.6);
+		}
+	}
+
+	function moveWeek(dir:Int)
+	{
+		var w:Int = songs[curSelected].week;
+		var pos:Int = weekOrder.indexOf(w);
+		var np:Int = pos + dir;
+		if (np < 0 || np >= weekOrder.length) return;
+		weekOrder[pos] = weekOrder[np];
+		weekOrder[np] = w;
+		FlxG.sound.play(Paths.sound('scrollMenu'), 0.4);
+	}
+
+	// Thumbnail: assets/shared/data/<song>/thumbnail.png (or mods/<mod>/data/<song>/thumbnail.png)
+	function getThumbGraphic(song:SongMetadata):FlxGraphic
+	{
+		var key:String = 'data/' + Paths.formatToSongPath(song.songName) + '/thumbnail.png';
+		var cacheKey:String = song.folder + '|' + key;
+		if (thumbCache.exists(cacheKey)) return thumbCache.get(cacheKey);
+
+		var path:String = Paths.getPath(key, IMAGE);
+		var found:Bool = Assets.exists(path, IMAGE);
+		#if MODS_ALLOWED
+		if (!found) found = FileSystem.exists(path);
+		#end
+
+		var graph:FlxGraphic = found ? Paths.cacheBitmap(key, null, null, false) : null;
+		thumbCache.set(cacheKey, graph);
+		return graph;
+	}
+
+	function updateThumbnail()
+	{
+		var g:FlxGraphic = getThumbGraphic(songs[curSelected]);
+		FlxTween.cancelTweensOf(thumb);
+		if (g != null)
+		{
+			thumb.scale.set(1, 1);
+			thumb.loadGraphic(g);
+			var sc:Float = Math.min(thumbBoxSize / thumb.frameWidth, thumbBoxSize / thumb.frameHeight);
+			thumb.scale.set(sc, sc);
+			thumb.updateHitbox();
+			thumb.setPosition(thumbBoxX + (thumbBoxSize - thumb.width) / 2, thumbBoxY + (thumbBoxSize - thumb.height) / 2);
+			thumb.alpha = 0;
+			thumb.visible = true;
+			FlxTween.tween(thumb, {alpha: 1}, 0.25);
+		}
+		else thumb.visible = false;
+		thumbPlaceholder.visible = (g == null);
 	}
 
 	override function destroy():Void
