@@ -28,6 +28,7 @@ class FreeplayState extends MusicBeatState
 	var lerpSelected:Float = 0;
 	var curDifficulty:Int = -1;
 	private static var lastDifficultyName:String = Difficulty.getDefault();
+	static var openedOnce:Bool = false;
 
 	var scoreBG:FlxSprite;
 	var scoreText:FlxText;
@@ -132,6 +133,13 @@ class FreeplayState extends MusicBeatState
 		Mods.loadTopMod();
 
 		buildWeekData();
+
+		// first time opening Freeplay: start at the leftmost week of the (custom) week order
+		if (!openedOnce)
+		{
+			openedOnce = true;
+			curSelected = weekSongs.get(weekOrder[0])[0];
+		}
 
 		var W:Float = FlxG.width;
 		var H:Float = FlxG.height;
@@ -336,7 +344,7 @@ class FreeplayState extends MusicBeatState
 
 		if (!player.playingMusic)
 		{
-			scoreText.text = Language.getPhrase('personal_best', 'PERSONAL BEST: {1} ({2}%)', [lerpScore, ratingSplit.join('.')]) + '\nLEAST MISSES: ' + (intendedMisses < 0 ? 'N/A' : Std.string(intendedMisses));
+			scoreText.text = Language.getPhrase('personal_best', 'PERSONAL BEST: {1} ({2}%)', [lerpScore, ratingSplit.join('.')]) + '\nMISSES: ' + (intendedMisses < 0 ? 'N/A' : Std.string(intendedMisses));
 			positionHighscore();
 			
 			if(songs.length > 1)
@@ -764,8 +772,6 @@ class FreeplayState extends MusicBeatState
 			_lastVisibles.push(idx);
 		}
 
-		thumbBG.visible = showUI;
-		if (!showUI) { thumb.visible = false; thumbPlaceholder.visible = false; }
 	}
 
 	// ---------------------------------------------------------------------
